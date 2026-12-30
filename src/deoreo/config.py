@@ -30,7 +30,8 @@ command = [{command}]
 # A check is one prompt and what a good answer looks like. Regular expressions, case is ignored.
 # expect: the answer must match. reject: it must not match.
 # run: a shell command that gets the answer on standard input, in the agent's folder. Exit code 0 passes.
-# about: words that show which lines of the file this check is about. Without it deoreo guesses.
+#      Give the full path of a script of your own.
+# about: words that stand in the lines this check is about. Without it deoreo guesses.
 # folder: files to copy into the agent's empty folder first.
 
 [[check]]
@@ -159,12 +160,25 @@ def words(text: str) -> set:
     return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in found} - COMMON
 
 
+def contains(text: str, phrase: str) -> bool:
+    """A phrase is found across a line break too."""
+    return " ".join(phrase.lower().split()) in " ".join(text.lower().split())
+
+
+def mentions(text: str, phrase: str) -> bool:
+    """Like contains, but from the start of a word, and up to three letters only as a whole word: PR is not in print."""
+    phrase = " ".join(phrase.lower().split())
+    start = r"(?<![a-z0-9])" if re.match(r"[a-z0-9]", phrase) else ""
+    end = r"s?(?![a-z0-9])" if re.fullmatch(r"[a-z0-9]{1,3}", phrase) else ""
+    return bool(re.search(start + re.escape(phrase) + end, " ".join(text.lower().split())))
+
+
 def coverage(units: list, checks: list) -> dict:
     """Which units each check seems to be about: by its about words, otherwise by words it shares with the unit."""
     out = {}
     for c in checks:
         if c.about:
-            out[c.name] = [u.id for u in units if any(a.lower() in u.text.lower() for a in c.about)]
+            out[c.name] = [u.id for u in units if any(mentions(u.text, a) for a in c.about)]
         else:
             mine = words(" ".join([c.name, c.prompt, re.sub(r"\\[a-zA-Z]", " ", c.expect + " " + c.reject)]))
             out[c.name] = [u.id for u in units if mine & words(u.text)]

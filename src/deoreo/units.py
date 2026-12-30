@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-HEADING = re.compile(r" {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+HEADING = re.compile(r" {0,3}(#{1,6})\s+(.*)$")
 BULLET = re.compile(r"( {0,3})(?:[-*+]|\d{1,9}[.)])\s+\S")
-FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+FENCE = re.compile(r"\s*(`{3,}(?![^`\n]*`)|~{3,})")  # ```x``` on one line opens nothing
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ class Document:
         for i, b in enumerate(self.blocks):
             body = "".join(self.lines[b.start : b.end])
             if b.kind == "heading":
-                path = [p for p in path if p[0] < b.level] + [(b.level, HEADING.match(self.lines[b.start]).group(2))]
+                path = [p for p in path if p[0] < b.level] + [(b.level, _title(self.lines[b.start]))]
             elif b.kind == "unit":
                 uid = len(self.units) + 1
                 self._unit_of[i] = uid
@@ -135,6 +135,17 @@ def _blocks(lines: list[str]) -> list[Block]:
     return out
 
 
+def _title(line):
+    title = HEADING.match(line).group(2).rstrip()
+    bare = title.rstrip("#")
+    return bare.rstrip() if bare != bare.rstrip() or not bare else title  # C# keeps its sign
+
+
+def _depth(line):
+    line = line.expandtabs(4)
+    return len(line) - len(line.lstrip())
+
+
 def _blank(lines, i):
     while i < len(lines) and not lines[i].strip():
         i += 1
@@ -165,11 +176,11 @@ def _item(lines, i):
         line = lines[i]
         if not line.strip():
             j = _blank(lines, i)
-            if j < len(lines) and len(lines[j]) - len(lines[j].lstrip()) >= indent + 2 and not HEADING.match(lines[j]):
+            if j < len(lines) and _depth(lines[j]) >= indent + 2 and not HEADING.match(lines[j]):
                 i = j
                 continue
             return j
-        depth = len(line) - len(line.lstrip())
+        depth = _depth(line)
         if FENCE.match(line):
             if depth <= indent:
                 return i

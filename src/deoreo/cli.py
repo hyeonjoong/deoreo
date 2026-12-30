@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, simulate
-from .config import AGENT, FILE, SAMPLE, ConfigError, coverage, load, read_text
+from .config import AGENT, FILE, SAMPLE, ConfigError, contains, coverage, load, read_text
 from .lint import lint, sizes
 from .runner import Runner, Stopped, average_cost
 from .search import BROKEN, FAILS, FOLLOWS, NEEDS, UNSTABLE, Rule, search
@@ -103,7 +103,9 @@ def prepare(a):
     doc = Document(read_text(config.file), a.by)
     if not doc.units:
         raise ConfigError(f"{config.file} has nothing to take away.")
-    pinned = {u.id for u in doc.units if any(k.lower() in u.text.lower() for k in config.keep)}
+    pinned = {u.id for u in doc.units if any(contains(u.text, k) for k in config.keep)}
+    if lost := [k for k in config.keep if not any(contains(u.text, k) for u in doc.units)]:
+        raise ConfigError(f'keep: no line that can be removed contains "{lost[0]}", so it would protect nothing. Headings do not count. Use words of the rule itself.')
     return config, doc, coverage(doc.units, config.checks), pinned, Rule(error=a.error, most=a.most)
 
 
@@ -134,6 +136,9 @@ def do_plan(a) -> int:
         print(f"\n{len(uncovered)} of {len(ids)} units have no check. {fate}")
     if any(not c.about for c in config.checks):
         print("Coverage is guessed from shared words where a check has no about setting.")
+    for c in config.checks:
+        if c.about and not about[c.name]:
+            print(f'No unit contains the about words of the check "{c.name}": {", ".join(c.about)}. Use words that stand in the line you mean.')
     low, middle, high = (1 + expected_runs(ids, names, about, n, rule) for n in ("nothing", "about", "any"))
     pairs = simulate.World({c: [[ids[0]]] for c in names}, {}, 1.0, 0.0, random.Random(0))
     simulate.one_at_a_time(ids, names, pairs.ask, rule)
@@ -160,8 +165,10 @@ def do_run(a) -> int:
         raise ConfigError("--max-runs, --parallel and --timeout must be at least 1.")
     config, doc, about, pinned, rule = prepare(a)
     store = config.path.parent / ".deoreo" / "runs.jsonl"
-    if a.json and a.json.resolve() in {p.resolve() for p in (config.file, config.path, config.shorter, config.diff)}:
+    if a.json and a.json.resolve() in {p.resolve() for p in (config.file, config.path, config.shorter, config.diff, store)}:
         raise ConfigError(f"--json would overwrite {a.json}. Give another name.")
+    if a.json and not a.json.parent.is_dir():
+        raise ConfigError(f"--json: there is no folder {a.json.parent}.")
 
     def progress(r):
         if sys.stderr.isatty():
@@ -182,6 +189,8 @@ def do_run(a) -> int:
         print(file=sys.stderr)
     rows = verdicts(doc, result, about, pinned)
     report(config, doc, result, rows, a.drop_uncovered)
+    if any(not c.about for c in config.checks):
+        print("Which lines a check is about was guessed from shared words where it has no about setting.")
     cost = f", ${sum(runner.costs):.2f}" if runner.costs else ""
     print(f"\nRuns: {runner.new} new{cost}, {runner.reused} saved from before.")
     write(config, doc, result)
@@ -246,13 +255,13 @@ def report(config, doc, result, rows, dropping) -> None:
                 print(f"  line {u.start:<4} {short(u.label)}\n            {why}")
     if any(r.state in (FAILS, UNSTABLE) for r in result.checks.values()):
         print("\nA check that fails or wavers with the full file says nothing about single lines. Fix the check or the file first.")
-    print(f'\n"No difference" is about these {len(result.checks)} check{"s" * (len(result.checks) != 1)} and this agent command only, and a small loss would not show.', end="")
+    print(f'\n"No difference" is about {"this check" if len(result.checks) == 1 else f"these {len(result.checks)} checks"} and this agent command only, and a small loss would not show.', end="")
     print(" Units without a check were removed too, as you asked." if dropping else "")
 
 
 def write(config, doc, result) -> None:
     if not result.ok:
-        print("No shorter file was written: not every usable check passed with the units that were left.")
+        print("No shorter file was written: not every usable check passed with the units that were left." + (f" {config.shorter.name} is from an earlier run." if config.shorter.exists() else ""))
         return
     new, old = doc.render(result.keep), doc.text
     if new == old:

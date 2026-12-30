@@ -26,6 +26,13 @@ OPPOSITES = [
     ("the language to answer in", r"\b(?:in|use) korean\b|\ud55c\uad6d\uc5b4\ub85c", r"\b(?:in|use) english\b|\uc601\uc5b4\ub85c", ANSWER),
     ("npm, yarn, pnpm or bun", r"\buse npm\b", r"\buse (?:yarn|pnpm|bun)\b", ""),
 ]
+# Two rules that name different languages do not disagree. Go is only the language with a capital letter and not in "Go to".
+LANGUAGE = re.compile(
+    r"\b(?:python|py|javascript|js|typescript|ts|jsx|tsx|java|kotlin|kt|swift|rust|rs|ruby|rb|php|golang|scala|dart|lua|sql|html|css|scss|json|yaml|yml|toml|markdown|md|bash|shell|sh|makefiles?)\b"
+    r"|\bc(?:\+\+|#)|(?-i:\bGo\b)(?! (?:to|through|over|back|ahead|on|with|for)\b)",
+    re.I,
+)
+SAME = {"py": "python", "js": "javascript", "ts": "typescript", "kt": "kotlin", "rs": "rust", "rb": "ruby", "golang": "go", "yml": "yaml", "md": "markdown", "bash": "shell", "sh": "shell", "makefiles": "makefile"}
 SHELL = {"bash", "sh", "shell", "zsh", "console"}
 BUILTIN = set("cd echo export source . set unset if then else fi for do done while case esac function return exit read test [ [[ { } ( ) eval exec trap wait alias true false pwd time !".split())
 BUILTIN |= set("local declare let shift break continue command type builtin pushd popd".split())
@@ -62,14 +69,27 @@ def _prose(text: str) -> str:
 
 
 def _unfenced(text: str) -> str:
-    return re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)", lambda m: "\n" * m.group(0).count("\n"), text)
+    return re.sub(r"(?ms)^[ \t]*(`{3,}(?![^`\n]*`)|~{3,}).*?(?:^[ \t]*\1|\Z)", lambda m: "\n" * m.group(0).count("\n"), text)
 
 
 def _words(text: str, stance: bool) -> set:
-    text = text.lower()
+    text = _whole(text.lower())
     if not stance:
         text = STANCE.sub(" ", NOT.sub(" ", text))
-    return set(re.findall(r"[a-z0-9_./-]*[a-z0-9]|[\uac00-\ud7a3]+", text))
+    return {w.rstrip("_./-") for w in re.findall(r"[a-z0-9_./-]+|[\uac00-\ud7a3]+", text)} - {""}
+
+
+def _whole(text: str) -> str:
+    """1,000 as 1000."""
+    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+
+
+def _languages(unit) -> set:
+    """The programming languages a rule is for: those it names, otherwise those of the nearest heading that names one."""
+    for text in (unit.text, *reversed(unit.section.split(" > "))):
+        if found := {m.lower() for m in LANGUAGE.findall(text)}:
+            return {SAME.get(w, w) for w in found}
+    return set()
 
 
 def _alike(a: set, b: set) -> float:
@@ -81,9 +101,16 @@ def _pairs(doc: Document) -> list:
     full, bare = [_words(u.text, True) for u in units], [_words(u.text, False) for u in units]
     plain, numbers = [_plain(w) for w in full], [_numbers(u.text) for u in units]
     negative = [bool(NOT.search(_prose(u.text))) for u in units]
+    languages = [_languages(u) for u in units]
+
+    def apart(i, j):
+        return languages[i] and languages[j] and not languages[i] & languages[j]
+
     for j, b in enumerate(units):
         for i in range(j):
             a = units[i]
+            if apart(i, j) and full[i] != full[j]:
+                continue
             if negative[i] != negative[j] and len(bare[i]) >= 2 and len(bare[j]) >= 2 and _alike(bare[i], bare[j]) >= 0.6:
                 out.append((b.start, "contradiction", f"line {a.start} says nearly the same with the opposite sign."))
             elif len(full[i]) >= 4 and numbers[i] != numbers[j] and _alike(plain[i], plain[j]) >= 0.8:
@@ -91,18 +118,18 @@ def _pairs(doc: Document) -> list:
             elif min(len(full[i]), len(full[j])) >= 3 and _alike(full[i], full[j]) >= 0.8:
                 out.append((b.start, "duplicate", f"line {a.start} says nearly the same."))
     for what, one, two, topic in OPPOSITES:
-        some = [u for u in units if re.search(topic, u.text, re.I) and not NOT.search(u.text)]
+        some = [(i, u) for i, u in enumerate(units) if re.search(topic, u.text, re.I) and not NOT.search(u.text)]
         # A line that names both sides, such as "tabs, not spaces", takes a side by itself and is skipped.
-        left = [u for u in some if re.search(one, u.text, re.I) and not re.search(two, u.text, re.I)]
-        right = [u for u in some if re.search(two, u.text, re.I) and not re.search(one, u.text, re.I)]
-        if left and right:
-            first, second = sorted((left[0].start, right[0].start))
+        left = [(i, u) for i, u in some if re.search(one, u.text, re.I) and not re.search(two, u.text, re.I)]
+        right = [(i, u) for i, u in some if re.search(two, u.text, re.I) and not re.search(one, u.text, re.I)]
+        if pair := next(((a, b) for i, a in left for j, b in right if not apart(i, j)), None):
+            first, second = sorted(u.start for u in pair)
             out.append((second, "contradiction", f"line {first} disagrees about {what}."))
     return out
 
 
 def _numbers(text: str) -> list:
-    return re.findall(r"\d+(?:\.\d+)?", re.sub(r"^\s*\d+[.)]\s", "", text))
+    return re.findall(r"\d+(?:\.\d+)?", _whole(re.sub(r"^\s*\d+[.)]\s", "", text)))
 
 
 def _plain(found: set) -> set:
@@ -146,14 +173,15 @@ def _commands(text: str, folder: Path) -> list:
     quote = False  # inside a quoted text of several lines, such as a commit message
     scripts, targets = _npm(folder), _make(folder)
     for n, line in enumerate(lines, 1):
-        if m := re.match(r"\s*(?:`{3,}|~{3,})\s*(\w*)", line):
+        if m := re.match(r"\s*(?:`{3,}(?![^`\n]*`)|~{3,})\s*(\w*)", line):
             language, heredoc, quote = None if language is not None else m.group(1).lower(), None, False
             continue
         if heredoc:
             heredoc = None if line.strip() == heredoc else heredoc
             continue
         if language in SHELL:
-            odd = re.sub(r"\\.", "", re.sub(r"(^|\s)#.*", "", line)).count('"') % 2
+            bare = re.sub(r'"[^"]*"', "", re.sub(r"\\.", "", line))  # a # inside quotes starts no comment
+            odd = re.sub(r"(^|\s)#.*", "", bare).count('"') % 2
             inside, quote = quote, quote != bool(odd)
             if inside or language == "console" and not line.lstrip().startswith("$ "):
                 continue  # the rest of a quoted text, or output

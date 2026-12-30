@@ -128,7 +128,10 @@ class Runner:
             row = _answer(done.stdout)
             if check.run:
                 try:
-                    row["command_ok"] = _call(check.run, folder, row["answer"], self.timeout, shell=True).returncode == 0
+                    ran = _call(check.run, folder, row["answer"], self.timeout, shell=True)
+                    if ran.returncode in (126, 127, 9009):  # the shell found no such program
+                        raise RuntimeError(f"it cannot be started. {ran.stderr.strip()[:300]}")
+                    row["command_ok"] = ran.returncode == 0
                 except RuntimeError as e:
                     raise RuntimeError(f"The run command of the check {check.name}: {e}") from None
             return row

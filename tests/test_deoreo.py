@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from deoreo import cli, config, runner, simulate
 from deoreo.lint import lint
 from deoreo.search import BROKEN, FAILS, FOLLOWS, NEEDS, UNSTABLE, CheckResult, Result, Rule, minimal, one_at_a_time, search
-from deoreo.units import Document
+from deoreo.units import HEADING, Document
 
 DOC = """---
 name: x
@@ -89,6 +90,21 @@ def test_odd_files_lose_nothing(text):
     d = Document(text)
     assert d.render(d.ids) == text
     assert "".join(text.split()) == "".join("".join("".join(d.lines[b.start : b.end]) for b in d.blocks).split())
+
+
+def test_tab_indented_items_stay_with_their_bullet():
+    assert [u.text for u in Document("- a\n\n\t- b\n- c\n").units] == ["- a\n\n\t- b", "- c"]
+
+
+def test_backticks_that_close_on_the_same_line_open_no_block():
+    assert [u.label for u in Document("```x``` is a word\n\n- a\n- b\n").units] == ["```x``` is a word", "a", "b"]
+
+
+def test_heading_titles():
+    assert [Document(f"{h}\n- a\n").units[0].section for h in ("## C#", "## Rules ##", "# a  b  ", "##")] == ["C#", "Rules", "a  b", ""]
+    start = time.perf_counter()
+    assert HEADING.match("# " + " " * 20000 + "x" + " " * 20000 + "y")
+    assert time.perf_counter() - start < 2
 
 
 # Search
@@ -294,6 +310,44 @@ def test_lint_is_quiet_on_ordinary_lines(tmp_path, monkeypatch, text):
 
 def test_lint_still_sees_two_answer_languages(tmp_path):
     assert [k for _, k, _ in lint("- Always answer in Korean.\n- Reply in English.\n", tmp_path)] == ["contradiction"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Use double quotes in Python code.\n- Use single quotes in JavaScript code.\n",
+        "# My Python app\n\n## Backend (Python)\n\n- Use double quotes.\n\n## JS\n\n### Style\n\n- Use single quotes.\n",
+        "- Use tabs for indentation in Go files.\n- Never use tabs for indentation in Python files.\n",
+        "- In Python files always indent every block of code with 4 spaces please.\n- In YAML files always indent every block of code with 2 spaces please.\n",
+        "- Use tabs in `*.go` files, that is, in Go.\n- Use spaces in `*.py` files.\n",
+    ],
+)
+def test_rules_for_different_languages_do_not_disagree(tmp_path, text):
+    assert lint(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "text, line",
+    [
+        ("- Use double quotes in JS.\n- Use single quotes in JavaScript.\n", 2),
+        ("- Use double quotes.\n- Use single quotes in Python.\n", 2),
+        ("- Use double quotes in Python.\n- Use single quotes in Rust.\n- Python strings take single quotes.\n", 3),
+        ("## Python\n- Use double quotes.\n- Use single quotes.\n", 3),
+        ("- Go to the docs and use tabs.\n- Use spaces in Python.\n", 2),
+    ],
+)
+def test_rules_for_the_same_language_still_disagree(tmp_path, text, line):
+    assert [(n, k) for n, k, _ in lint(text, tmp_path)] == [(line, "contradiction")]
+
+
+def test_lint_reads_thousands_and_a_hash_in_a_message(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: name if name == "git" else None)
+    text = "- Lines are at most 1,000 characters long here.\n- Lines are at most 1000 characters long here.\n"
+    assert [k for _, k, _ in lint(text, tmp_path)] == ["duplicate"]
+    assert [(n, k) for n, k, _ in lint('```bash\ngit commit -m "fix #12"\nno-such-word x\n```\n', tmp_path)] == [(3, "dead command")]
+    start = time.perf_counter()
+    lint("- a\n" + "-" * 50000 + "\n", tmp_path)
+    assert time.perf_counter() - start < 2
 
 
 def test_lint_command_reports_size(tmp_path, capsys):
@@ -518,6 +572,53 @@ def test_checks_with_one_prompt_share_answers_but_never_count_one_twice(shop):
     r.ask("a", {1}, 1)
     assert r.new == 3
     r.close()
+
+
+def test_keep_finds_a_phrase_across_a_line_break(shop, capsys):
+    text = "# Never push to main\n\n- Commit subjects start with docs: always.\n- Never delete\n  customer data.\n"
+    (shop / "CLAUDE.md").write_text(text, encoding="utf-8")
+    t = shop / "deoreo.toml"
+    base = t.read_text(encoding="utf-8").replace('["commit"]', '["commit", "data"]')
+    t.write_text('keep = ["delete customer data"]\n' + base, encoding="utf-8")
+    cli.main(["run", "--config", str(t)])
+    assert "Nothing to remove." in capsys.readouterr().out
+    # Words that protect nothing are refused before anything is run or removed.
+    t.write_text('keep = ["push to main"]\n' + base, encoding="utf-8")
+    before = calls(shop)
+    assert cli.main(["run", "--config", str(t)]) == 1
+    assert 'contains "push to main", so it would protect nothing' in capsys.readouterr().err
+    assert calls(shop) == before
+
+
+def test_about_words_are_not_found_inside_other_words(shop, capsys):
+    units = Document("- Never print secrets.\n- Improve the price table.\n- PR titles are short.\n- Use the latest image.\n- Commits\n  are small.\n").units
+
+    def about(word):
+        return config.coverage(units, [config.Check("c", "x", about=[word])])["c"]
+
+    assert (about("PR"), about("test"), about("commit"), about("commits are"), about("title")) == ([3], [], [5], [5], [3])
+    t = shop / "deoreo.toml"
+    t.write_text(t.read_text(encoding="utf-8").replace('["sums"]', '["adding up"]'), encoding="utf-8")
+    assert cli.main(["plan", "--config", str(t)]) == 0
+    assert 'No unit contains the about words of the check "sums": adding up.' in capsys.readouterr().out
+
+
+def test_a_check_command_that_does_not_exist_is_not_a_failed_check(shop, capsys):
+    t = shop / "deoreo.toml"
+    t.write_text(t.read_text(encoding="utf-8") + 'run = "exit 127"\n', encoding="utf-8")
+    assert cli.main(["run", "--config", str(t)]) == 3
+    assert "The run command of the check sums: it cannot be started." in capsys.readouterr().err
+
+
+def test_json_never_replaces_the_saved_answers(shop, capsys):
+    args = ["run", "--config", str(shop / "deoreo.toml")]
+    assert cli.main([*args, "--json", str(shop / "nowhere" / "x.json")]) == 1
+    assert calls(shop) == 0
+    assert cli.main(args) == 0
+    assert cli.main([*args, "--json", str(shop / ".deoreo" / "runs.jsonl")]) == 1
+    assert "--json would overwrite" in capsys.readouterr().err
+    assert cli.main(args) == 0
+    assert "Runs: 0 new, 34 saved" in capsys.readouterr().out
 
 
 def test_plan_runs_nothing(shop, capsys):

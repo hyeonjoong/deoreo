@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deoreo"
-version = "0.1.0"
+version = "0.1.1"
 description = "Find out which lines of CLAUDE.md or AGENTS.md matter, by taking parts away and testing."
 readme = "README.md"
 license = "MIT"

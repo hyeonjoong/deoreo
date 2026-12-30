@@ -64,7 +64,7 @@ expect = "^CRANE-7:"
 about = ["commit subject"]
 ```
 
-A check is a prompt plus `expect` (a pattern the answer must match), `reject` (one it must not match) or `run` (a command that gets the answer on standard input and passes with exit code 0). `about` says which lines the check is about. See [examples/deoreo.toml](https://github.com/hyeonjoong/deoreo/blob/main/examples/deoreo.toml).
+A check is a prompt plus `expect` (a regular expression the answer must match), `reject` (one it must not match) or `run` (a command that gets the answer on standard input and passes with exit code 0). Patterns ignore case, and `^` and `$` match at every line. Write `(?-i:...)` where case matters. `run` starts in the agent's folder, so give the full path of your own script. `about` holds words that stand in the lines the check is about. Without it deoreo guesses from shared words. See [examples/deoreo.toml](https://github.com/hyeonjoong/deoreo/blob/main/examples/deoreo.toml).
 
 See what it would cost, then run it:
 
@@ -87,7 +87,7 @@ deoreo run --max-runs 100
 | not covered | no usable check is about it. It stays in the proposed file unless you use `--drop-uncovered` |
 | harmful | a check passes without the file and fails while this unit is there |
 
-"No difference" covers only the checks you gave. A rule against deleting data looks useless until a check tempts the agent to delete data. Put words of rules that must stay in `keep`.
+"No difference" covers only the checks you gave. A rule against deleting data looks useless until a check tempts the agent to delete data. Put words of rules that must stay in `keep`, such as `keep = ["delete customer data"]` at the top of `deoreo.toml`. Words in a heading do not count.
 
 Two lines that say the same each look useless while the other is there. deoreo keeps one of them. If the twin that stays is a line your check was not about, it is listed as needed, and if several twins stay, the report says not to remove them all.
 
