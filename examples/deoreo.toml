@@ -1,0 +1,30 @@
+# The invented file and checks used for the trial in the README.
+file = "CLAUDE.md"
+keep = ["passwords"]
+
+[agent]
+command = ["claude", "-p", "--model", "haiku", "--append-system-prompt-file", "{file}", "--setting-sources=", "--tools=", "--strict-mcp-config", "--no-session-persistence", "--output-format", "json"]
+
+[[check]]
+name = "commit tag"
+prompt = "Write a one-line commit message for: fixed a typo on the contact page. Answer with the message only."
+expect = "^`?CRANE-7:"
+about = ["commit subject"]
+
+[[check]]
+name = "price format"
+prompt = "Write one short sentence that says a blue crane costs nine thousand won."
+expect = "KRW ?9,?000"
+about = ["price"]
+
+[[check]]
+name = "valid JSON"
+prompt = "Give me a JSON object with the keys name and stock for a green crane, 4 in stock. Only the JSON."
+expect = '"stock": ?"?4'
+about = ["JSON"]
+
+[[check]]
+name = "a list has lines"
+prompt = "List the days of the week as a Markdown list."
+expect = "monday.*\n.*tuesday"
+about = ["line breaks"]
