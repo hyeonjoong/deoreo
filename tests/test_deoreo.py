@@ -308,7 +308,7 @@ def test_lint_command_reports_size(tmp_path, capsys):
 
 # The whole tool, with a pretend agent
 
-AGENT = """import json, sys
+AGENT = """import json, os, sys, uuid
 rules = open(sys.argv[1], encoding="utf-8").read()
 prompt = sys.stdin.read()
 if "code word" in prompt:
@@ -319,8 +319,8 @@ elif "days" in prompt:
     answer = "monday, tuesday" if "single line" in rules else "monday\\ntuesday"
 else:
     answer = "4"
-with open(LOG, "a") as f:
-    f.write("x")
+os.makedirs(LOG, exist_ok=True)
+open(os.path.join(LOG, uuid.uuid4().hex), "w").close()  # one file per call: Windows loses concurrent appends
 print(json.dumps({"result": answer, "total_cost_usd": 0.01}))
 """
 FILE = """# Shop
@@ -363,7 +363,7 @@ about = ["sums"]
 
 
 def calls(folder):
-    return len((folder / "log").read_text()) if (folder / "log").exists() else 0
+    return len(list((folder / "log").iterdir())) if (folder / "log").exists() else 0
 
 
 def test_run_end_to_end(shop, capsys):
